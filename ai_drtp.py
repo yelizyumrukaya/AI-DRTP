@@ -171,10 +171,18 @@ def read_pc1(path):
     # Same-feature contradictory labels cannot be resolved from this file.
     grouped = dataset.groupby(selected, dropna=False)['_target']
     conflict = grouped.transform('nunique') > 1
-    if conflict.any():
-        raise ValueError('Conflicting labels for identical features; review source')
-    clean = dataset.drop_duplicates().copy()
-    return clean[selected], clean['_target'], target, len(raw)
+    nonconflicting = dataset.loc[~conflict].copy()
+    clean = nonconflicting.drop_duplicates().copy()
+    if clean['_target'].nunique() != 2:
+        raise ValueError('Both classes required after cleaning')
+    audit = {'raw_rows': len(raw), 'raw_positive': int(y.sum()),
+             'conflict_groups': int(dataset.loc[conflict, selected].drop_duplicates().shape[0]),
+             'conflict_rows_removed': int(conflict.sum()),
+             'conflict_positive_removed': int(dataset.loc[conflict, '_target'].sum()),
+             'duplicate_rows_removed_after_conflicts': len(nonconflicting) - len(clean),
+             'clean_rows': len(clean), 'clean_positive': int(clean['_target'].sum()),
+             'policy': 'Remove all conflicting feature groups, then exact duplicates'}
+    return clean[selected], clean['_target'], target, audit
 
 
 def classifiers():
@@ -208,7 +216,9 @@ def evaluate(y, score):
 
 def run_pc1(path, out):
     out.mkdir(parents=True, exist_ok=True)
-    X, y, target, n_raw = read_pc1(path)
+    X, y, target, audit = read_pc1(path)
+    print(json.dumps(audit, indent=2))
+    (out / 'pc1_cleaning.json').write_text(json.dumps(audit, indent=2), encoding='utf-8')
     Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=.20,
         stratify=y, random_state=SEED)
     # Drop empty features using training data only.
@@ -258,13 +268,15 @@ def run_pc1(path, out):
         plot_bar(r, 'component', 'risk', 'PC1 tahmini + örnek risk girdileri',
                  out / 'pc1_scenario_risk.png')
     meta = {'file':str(path),
-        'raw_rows':n_raw, 'clean_rows':len(X), 'target':target,
+        'raw_rows':audit['raw_rows'], 'clean_rows':len(X), 'cleaning':audit, 'target':target,
         'train_rows':len(Xtr), 'test_rows':len(Xte), 'train_positive':int(ytr.sum()),
         'test_positive':int(yte.sum()), 'features':list(keep), 'chosen':chosen,
         'seed':SEED, 'python':platform.python_version(), 'sklearn':sklearn.__version__,
         'pandas':pd.__version__, 'numpy':np.__version__,
         'risk_metadata':'Illustrative, not PC1 observations'}
     (out / 'pc1_manifest.json').write_text(json.dumps(meta, indent=2), encoding='utf-8')
+    print(pd.DataFrame(rows).to_string(index=False))
+    print(f'Chosen model: {chosen}; outputs: {out.resolve()}')
 
 
 def main():
